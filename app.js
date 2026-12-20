@@ -17,13 +17,10 @@ let webdavCurrentPath = '/';
 let activeView = 'discover';
 let searchSerial = 0;
 let activePlaylistName = null;
-let searchPage = 1;
-let searchTotal = 0;
 let searchKeyword = '';
-let searchPlatform = 'all';
 let searchLoadingMore = false;
-let searchHasMore = false;
-let searchFetchedCount = 0;
+let searchSources = [];
+let activeSearchRequest = null;
 let artistFilter = '';
 let homeFeatureTrack = null;
 let homeArtworkLoaded = false;
@@ -150,13 +147,29 @@ function renderTracks(list = visibleTracks) {
   $('#downloadCount').textContent = state.downloads.length;
 }
 
+const MUSIC_SEARCH_SOURCES = {wyy:'网易云', kuwo:'酷我'};
+const MUSIC_SEARCH_PAGE_SIZE = 20;
+
+function hasMoreMusic() { return searchSources.some(source => source.more && !source.failed); }
+function failedMusic() { return searchSources.some(source => source.failed); }
 function updateSearchPagination() {
+  const active = activeView === 'discover' && !!searchKeyword;
+  const more = hasMoreMusic();
+  const failed = failedMusic();
   const pagination = $('#searchPagination');
-  const button = $('#loadMoreBtn');
-  pagination.hidden = (!searchTracks.length && !artistFilter) || !searchHasMore;
-  button.disabled = searchLoadingMore;
-  button.textContent = searchLoadingMore ? '正在加载…' : '加载更多';
-  $('#searchProgress').textContent = artistFilter ? `已找到 ${searchTracks.length} 首${searchHasMore ? ' · 可继续加载' : ''}` : searchTotal ? `已显示 ${searchTracks.length} / ${searchTotal} 首` : `已显示 ${searchTracks.length} 首`;
+  pagination.hidden = !active || !(searchTracks.length || searchLoadingMore || more || failed);
+  $('#loadMoreBtn').hidden = !more;
+  $('#loadMoreBtn').disabled = searchLoadingMore;
+  $('#retrySearchBtn').hidden = !failed;
+  $('#retrySearchBtn').disabled = searchLoadingMore;
+  const incomplete = searchSources.some(source => source.incomplete);
+  const missing = searchSources.filter(source => source.failed).map(source => MUSIC_SEARCH_SOURCES[source.platform]).join('、');
+  const parts = [];
+  if (searchTracks.length) parts.push(`已显示 ${searchTracks.length} 首`);
+  if (searchLoadingMore) parts.push('正在搜索…');
+  else if (missing) parts.push(`${missing}暂时无法返回结果`);
+  if (incomplete) parts.push('部分来源分页异常，结果可能不全');
+  $('#searchProgress').textContent = parts.join(' · ');
 }
 
 function currentTrack() { return activeTrack; }
@@ -176,9 +189,9 @@ function apiUrl(path, params = {}) {
   return url;
 }
 
-async function api(path, params) {
+async function api(path, params, options) {
   const url = apiUrl(path, params);
-  const response = await fetch(url);
+  const response = await fetch(url, options);
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.code !== 0) throw new Error(body.msg || `请求失败（${response.status}）`);
   return body;
@@ -831,12 +844,14 @@ async function downloadTrack(track) {
 }
 
 function showView(view) {
+  activeSearchRequest?.abort();
+  activeSearchRequest = null;
+  searchLoadingMore = false;
   searchSerial += 1;
   if (view === 'discover') {
     searchKeyword = '';
     searchTracks = [];
-    searchHasMore = false;
-    searchFetchedCount = 0;
+    searchSources = [];
     artistFilter = '';
     searchLoadingMore = false;
     $('#searchInput').value = '';
@@ -886,7 +901,7 @@ function showView(view) {
   $('#emptyState h2').textContent = emptyCopy[0];
   $('#emptyState p').textContent = emptyCopy[1];
   $('#emptyActionBtn').textContent = emptyCopy[2];
-  $('#searchPagination').hidden = view !== 'discover' || !searchHasMore;
+  updateSearchPagination();
   if (view === 'discover' && !searchKeyword) { $('#homeDiscovery').hidden = false; $('#emptyState').hidden = true; }
   if (innerWidth <= 980) closeSidebar();
 }
@@ -1040,11 +1055,6 @@ function renderSearchHistory() {
   $('#historyChips').innerHTML = searchHistory.map(item => `<button type="button" data-search-history="${escapeHtml(item)}">${icon('search')}<span>${escapeHtml(item)}</span></button>`).join('');
 }
 
-function matchesArtist(track, name) {
-  const target = String(name).replace(/\s+/g, '').toLowerCase();
-  return String(track.artist || '').replace(/\s+/g, '').toLowerCase().includes(target);
-}
-
 function searchArtist(name) {
   const artist = String(name || '').trim();
   if (!artist || artist === '未知艺人' || artist === '本地导入' || artist === '网盘音乐') return toast('这首歌没有可搜索的歌手信息');
@@ -1054,82 +1064,135 @@ function searchArtist(name) {
   runSearch({artist});
 }
 
-async function runSearch(options = {}) {
-  const keyword = $('#searchInput').value.trim();
-  if (!keyword) return showView('discover');
-  const serial = ++searchSerial;
-  activeView = 'discover';
-  document.body.dataset.view = 'discover';
-  $$('.mobile-nav-btn,.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === 'discover'));
-  const platform = $('#sourceSelect').value;
-  searchPage = 1;
-  searchTotal = 0;
-  searchFetchedCount = 0;
-  artistFilter = typeof options.artist === 'string' ? options.artist.trim() : '';
-  $('#emptyState h2').textContent = artistFilter ? '暂未找到这位歌手的歌曲' : '没有找到相关歌曲';
-  $('#emptyState p').textContent = artistFilter ? '可以加载更多结果，或换个歌手名字试试。' : '换个关键词再试试。';
-  $('#emptyActionBtn').textContent = '返回首页';
-  searchKeyword = keyword;
-  searchHistory = [keyword, ...searchHistory.filter(item => item !== keyword)].slice(0, 12);
-  localStorage.setItem('orbit-search-history', JSON.stringify(searchHistory));
-  renderSearchHistory();
-  $('#homeDiscovery').hidden = true;
-  searchPlatform = platform;
-  searchLoadingMore = false;
-  searchHasMore = false;
-  $('#searchPagination').hidden = true;
-  document.body.classList.add('results-active');
-  $('#sectionTitle').textContent = artistFilter ? `歌手 · ${artistFilter}` : `搜索「${keyword}」`;
-  $('#sectionSubtitle').textContent = artistFilter ? '这位歌手的歌曲，继续下滑可加载更多。' : innerWidth < 740 ? '点按播放按钮开始播放。' : '选择播放按钮，或双击歌曲所在行开始播放。';
-  $('#trackTable').innerHTML = '<div class="search-loading"><i></i><span>正在连接音乐源…</span></div>';
-  $('#emptyState').hidden = true;
+function musicSearchKey(value) {
+  return String(value || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function rankedSearchTracks(list) {
+  const query = musicSearchKey(searchKeyword);
+  if (!query) return list;
+  const rank = track => {
+    const title = musicSearchKey(track.title), artist = musicSearchKey(track.artist);
+    if (artistFilter) return artist === query ? 0 : artist.includes(query) ? 1 : 2;
+    return title === query || artist === query ? 0
+      : title.includes(query) || artist.includes(query) ? 1 : 2;
+  };
+  return [...list].sort((a,b) => rank(a) - rank(b));
+}
+
+async function searchSourcePage(source, keyword, signal) {
+  const result = await api('/api/search', {keyword, platform:source.platform, page:source.page, size:MUSIC_SEARCH_PAGE_SIZE}, {signal});
+  const list = result.data?.list;
+  if (!Array.isArray(list)) throw new Error('搜索数据格式不正确');
+  const valid = list.filter(item => item && item.id != null && String(item.id).trim());
+  const added = new Map();
+  valid.forEach((item, index) => {
+    const track = normalizeRemote({...item, _platform:source.platform}, source.platform, index);
+    if (!source.seen.has(track.id)) added.set(track.id, track);
+  });
+  const rawTotal = Number(result.data?.total);
+  const total = Number.isSafeInteger(rawTotal) && rawTotal > 0 ? rawTotal : 0;
+  const fetched = source.fetched + list.length;
+  const explicitMore = result.data?.hasMore ?? result.data?.has_more;
+  const expectsMore = typeof explicitMore === 'boolean' ? explicitMore
+    : total ? fetched < total : list.length >= MUSIC_SEARCH_PAGE_SIZE;
+  const canAdvance = list.length > 0 && added.size > 0;
+  return {tracks:[...added.values()], fetched, more:canAdvance && expectsMore,
+    incomplete:valid.length !== list.length || (!canAdvance && (expectsMore || list.length > 0))};
+}
+
+async function requestSearchPages(sources, serial = searchSerial) {
+  if (!sources.length || searchLoadingMore || serial !== searchSerial) return;
+  searchLoadingMore = true;
+  const controller = new AbortController();
+  activeSearchRequest = controller;
+  const timer = setTimeout(() => controller.abort(), 8000);
+  updateSearchPagination();
   try {
-    const result = await api('/api/search', {keyword, platform, page:1, size:20});
+    const batches = await Promise.allSettled(sources.map(source => searchSourcePage(source, searchKeyword, controller.signal)));
     if (serial !== searchSerial) return;
-    const rawTracks = result.data?.list || [];
-    searchFetchedCount = rawTracks.length;
-    searchTracks = rawTracks.map((item, index) => normalizeRemote(item, platform === 'all' ? item._platform : platform, index)).filter(track => !artistFilter || matchesArtist(track, artistFilter));
-    searchTotal = Number(result.data?.total) || rawTracks.length;
-    searchHasMore = rawTracks.length > 0 && searchFetchedCount < searchTotal;
+    const incoming = [];
+    batches.forEach((batch, index) => {
+      const source = sources[index];
+      source.failed = batch.status === 'rejected';
+      if (source.failed) return;
+      const result = batch.value;
+      source.fetched = result.fetched;
+      source.more = result.more;
+      source.incomplete ||= result.incomplete;
+      source.page++;
+      result.tracks.forEach(track => source.seen.add(track.id));
+      incoming.push(result.tracks);
+    });
+    const previous = [...searchTracks];
+    // Alternate music sources within each batch instead of hiding the second source at the bottom.
+    const size = Math.max(0, ...incoming.map(tracks => tracks.length));
+    for (let index = 0; index < size; index++) {
+      for (const tracks of incoming) if (tracks[index]) previous.push(tracks[index]);
+    }
+    searchTracks = rankedSearchTracks(previous);
     visibleTracks = searchTracks;
     if (!activeTrack) setPlayQueue(searchTracks, false);
     renderTracks();
-    updateSearchPagination();
-    toast(artistFilter ? `找到 ${searchTracks.length} 首歌手作品` : `找到 ${searchTotal} 条结果`);
-  } catch (error) {
-    if (serial !== searchSerial) return;
-    visibleTracks = []; renderTracks(); $('#emptyState p').textContent = error.message || '搜索服务暂时不可用'; toast(error.message || '搜索失败');
+    if (!searchTracks.length) {
+      const more = hasMoreMusic();
+      const failed = failedMusic();
+      $('#emptyState h2').textContent = failed ? '部分音乐源暂时连不上' : more ? '暂未显示歌曲' : '没有找到相关歌曲';
+      if (failed && searchSources.every(source => source.failed)) $('#emptyState h2').textContent = '搜索服务暂时连不上';
+      $('#emptyState p').textContent = failed
+        ? '不是歌曲不存在。可以重试，或切换搜索来源。'
+        : more ? '可以继续加载下一页。' : searchSources.some(source => source.incomplete)
+          ? '来源返回的数据不完整，可以重试搜索。' : '试试用歌名加歌手，或换个关键词。';
+      $('#emptyActionBtn').textContent = failed ? '重试搜索' : more ? '继续加载' : '返回首页';
+    }
+  } finally {
+    clearTimeout(timer);
+    if (serial === searchSerial) {
+      activeSearchRequest = null;
+      searchLoadingMore = false;
+      updateSearchPagination();
+    }
   }
 }
 
-async function loadMoreSearch() {
-  if (searchLoadingMore || !searchHasMore || !searchKeyword) return;
-  searchLoadingMore = true;
-  updateSearchPagination();
-  const serial = searchSerial;
-  try {
-    const nextPage = searchPage + 1;
-    const result = await api('/api/search', {keyword:searchKeyword, platform:searchPlatform, page:nextPage, size:20});
-    if (serial !== searchSerial) return;
-    const rawTracks = result.data?.list || [];
-    searchFetchedCount += rawTracks.length;
-    const incoming = rawTracks.map((item, index) => normalizeRemote(item, searchPlatform === 'all' ? item._platform : searchPlatform, searchTracks.length + index)).filter(track => !artistFilter || matchesArtist(track, artistFilter));
-    const merged = new Map(searchTracks.map(track => [String(track.id), track]));
-    incoming.forEach(track => merged.set(String(track.id), track));
-    searchTracks = [...merged.values()];
-    searchPage = nextPage;
-    searchTotal = Number(result.data?.total) || searchTotal || searchTracks.length;
-    searchHasMore = rawTracks.length > 0 && searchFetchedCount < searchTotal;
-    visibleTracks = searchTracks;
-    if (!activeTrack) setPlayQueue(searchTracks);
-    renderTracks();
-    toast(searchHasMore ? `已加载 ${searchTracks.length} 首` : `已显示全部 ${searchTracks.length} 首`);
-  } catch (error) {
-    toast(error.message || '更多歌曲加载失败');
-  } finally {
-    searchLoadingMore = false;
-    updateSearchPagination();
-  }
+async function runSearch(options = {}) {
+  const keyword = $('#searchInput').value.trim();
+  if (!keyword) return showView('discover');
+  activeSearchRequest?.abort();
+  const serial = ++searchSerial;
+  activeView = 'discover';
+  activePlaylistName = null;
+  document.body.dataset.view = 'discover';
+  $$('.mobile-nav-btn,.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === 'discover'));
+  const platform = $('#sourceSelect').value;
+  artistFilter = typeof options.artist === 'string' ? options.artist.trim() : '';
+  searchKeyword = keyword;
+  searchHistory = [keyword, ...searchHistory.filter(item => item !== keyword)].slice(0, 12);
+  try { localStorage.setItem('orbit-search-history', JSON.stringify(searchHistory)); } catch (_) {}
+  renderSearchHistory();
+  $('#homeDiscovery').hidden = true;
+  $('#cloudPanel').hidden = true;
+  $('.view-actions').hidden = false;
+  $('.table-head').hidden = false;
+  searchLoadingMore = false;
+  searchTracks = [];
+  visibleTracks = searchTracks;
+  searchSources = (Object.hasOwn(MUSIC_SEARCH_SOURCES, platform) ? [platform] : Object.keys(MUSIC_SEARCH_SOURCES))
+    .map(platform => ({platform, page:1, fetched:0, seen:new Set(), more:true, failed:false, incomplete:false}));
+  document.body.classList.add('results-active');
+  $('#sectionTitle').textContent = artistFilter ? `歌手 · ${artistFilter}` : `搜索「${keyword}」`;
+  $('#sectionSubtitle').textContent = artistFilter ? '歌手同名结果优先，也显示相关歌曲。' : innerWidth < 740 ? '点按播放按钮开始播放。' : '选择播放按钮，或双击歌曲所在行开始播放。';
+  $('#trackTable').innerHTML = '<div class="search-loading"><i></i><span>正在连接音乐源…</span></div>';
+  $('#emptyState').hidden = true;
+  return requestSearchPages(searchSources, serial);
+}
+
+function loadMoreSearch() {
+  return requestSearchPages(searchSources.filter(source => source.more && !source.failed));
+}
+
+function retryMusicSearch() {
+  return requestSearchPages(searchSources.filter(source => source.failed));
 }
 
 $('#trackTable').addEventListener('click', e => {
@@ -1204,7 +1267,7 @@ $('#homeFeature').onclick = () => {
   if (currentTrack() && String(track.id) === String(currentTrack().id)) openLyrics();
   else selectTrack(track);
 };
-$$('.category-card').forEach(button => button.addEventListener('click', () => {
+$('.category-card').forEach(button => button.addEventListener('click', () => {
   if (button.dataset.category === 'favorites') return showView('favorites');
   $('#searchInput').value = button.dataset.category;
   runSearch();
@@ -1222,18 +1285,21 @@ $('#clearSearchHistory').onclick = () => {
 };
 $('#emptyActionBtn').onclick = () => {
   if (activeView === 'library') return $('#fileInput').click();
+  if (activeView === 'discover' && searchKeyword && failedMusic()) return retryMusicSearch();
+  if (activeView === 'discover' && searchKeyword && hasMoreMusic()) return loadMoreSearch();
   showView('discover');
   requestAnimationFrame(() => $('#searchInput').focus());
 };
 $('#loadMoreBtn').onclick = loadMoreSearch;
+$('#retrySearchBtn').onclick = retryMusicSearch;
 $('.content').addEventListener('scroll', e => {
   const el = e.currentTarget;
-  if (!$('#searchPagination').hidden && el.scrollHeight - el.scrollTop - el.clientHeight < 260) loadMoreSearch();
+  if (activeView === 'discover' && !$('#loadMoreBtn').hidden && el.scrollHeight - el.scrollTop - el.clientHeight < 260) loadMoreSearch();
 }, {passive:true});
-$('#searchInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
+$('#searchInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); runSearch(); } });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#searchInput').focus(); } });
-$$('.nav-item').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
-$$('.mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => {
+$('.nav-item').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
+$('.mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => {
   if ($('#lyricsPanel').classList.contains('open')) closeLyrics(false);
   showView(btn.dataset.view);
 }));
