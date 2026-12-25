@@ -1267,7 +1267,7 @@ $('#homeFeature').onclick = () => {
   if (currentTrack() && String(track.id) === String(currentTrack().id)) openLyrics();
   else selectTrack(track);
 };
-$('.category-card').forEach(button => button.addEventListener('click', () => {
+$$('.category-card').forEach(button => button.addEventListener('click', () => {
   if (button.dataset.category === 'favorites') return showView('favorites');
   $('#searchInput').value = button.dataset.category;
   runSearch();
@@ -1298,8 +1298,8 @@ $('.content').addEventListener('scroll', e => {
 }, {passive:true});
 $('#searchInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); runSearch(); } });
 document.addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); $('#searchInput').focus(); } });
-$('.nav-item').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
-$('.mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => {
+$$('.nav-item').forEach(btn => btn.addEventListener('click', () => showView(btn.dataset.view)));
+$$('.mobile-nav-btn').forEach(btn => btn.addEventListener('click', () => {
   if ($('#lyricsPanel').classList.contains('open')) closeLyrics(false);
   showView(btn.dataset.view);
 }));
