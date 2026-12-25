@@ -1,9 +1,9 @@
-const CACHE_NAME = 'suiwoting-shell-v24';
+const CACHE_NAME = 'suiwoting-shell-v25';
 const APP_SHELL = [
   './',
   './index.html',
   './styles.css',
-  './app.js?v=17',
+  './app.js?v=18',
   './manifest.webmanifest',
   './assets/icon-192.png',
   './assets/icon-512.png',
